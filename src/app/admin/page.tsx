@@ -4,6 +4,8 @@ import { useState, useEffect, useCallback, useRef } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import Image from 'next/image';
 import { ORDER_STATUSES, PRODUCTS } from '@/lib/constants';
+import { isOfflineOrder, stripOfflineMarker } from '@/lib/offlineOrders';
+import ExpensesTab from '@/components/admin/ExpensesTab';
 
 type CartItem = { productId: string; packSize: string; count: number };
 // count is briefly '' while the field is being retyped; normalised on blur
@@ -27,7 +29,7 @@ type DeliverySettings = {
   northIndiaSlabs: DeliverySlab[];
 };
 type AdminReview = { id: string; name: string; place: string; rating: number; text: string; approved: boolean; createdAt: string };
-type Tab = 'orders' | 'offers' | 'delivery' | 'products' | 'analytics' | 'reviews' | 'samples';
+type Tab = 'orders' | 'offers' | 'delivery' | 'products' | 'analytics' | 'reviews' | 'samples' | 'expenses';
 type SampleOption = { key: string; label: string; count: number | ''; price: number; mrp?: number };
 type SamplePackData = { id: string; name: string; description: string; options: SampleOption[]; active: boolean };
 
@@ -102,6 +104,7 @@ export default function AdminDashboard() {
   const [showOfflineModal, setShowOfflineModal] = useState(false);
   const [offlineForm, setOfflineForm] = useState(emptyOfflineForm);
   const [offlineSaving, setOfflineSaving] = useState(false);
+  const [editingOfflineId, setEditingOfflineId] = useState<string | null>(null); // null = adding a new order
 
   const [offers, setOffers] = useState<Offer[]>([]);
   const [newOfferIcon, setNewOfferIcon] = useState('✨');
@@ -303,7 +306,29 @@ export default function AdminDashboard() {
     setOfflineForm(f => ({ ...f, items: f.items.map((item, i) => i === idx ? { ...item, ...patch } : item) }));
   };
 
+  const openOfflineEdit = (order: Order) => {
+    const items = parseCartItems(order.products);
+    const deliveryCharge = order.deliveryCharge ?? 0;
+    const autoTotal = deliveryCharge + items.reduce((sum, i) =>
+      sum + (products.find(p => p.id === i.productId)?.prices?.[i.packSize] || 0) * i.count, 0);
+    setOfflineForm({
+      name: order.name, phone: order.phone, city: order.city, address: order.address,
+      pincode: order.pincode || '', paymentMethod: order.paymentMethod || 'cash', status: order.status,
+      deliveryCharge: String(deliveryCharge), notes: stripOfflineMarker(order.notes), isKarnataka: order.isKarnataka,
+      // Keep a custom total (or one from older prices) so an unrelated edit can't change it
+      totalOverride: order.totalAmount != null && order.totalAmount !== autoTotal ? String(order.totalAmount) : '',
+      items: items.length > 0 ? items : [{ productId: '', packSize: '', count: 1 }],
+    });
+    setEditingOfflineId(order.id);
+    setSelected(null);
+    setShowOfflineModal(true);
+  };
+
   const submitOfflineOrder = async () => {
+    if (offlineForm.items.some(i => i.productId && !i.packSize)) {
+      showToast('Choose a size for every product', 'error');
+      return;
+    }
     const validItems = offlineForm.items
       .filter(i => i.productId && i.packSize && Number(i.count) >= 1)
       .map(i => ({ ...i, count: Number(i.count) }));
@@ -315,9 +340,10 @@ export default function AdminDashboard() {
     setOfflineSaving(true);
     try {
       const res = await fetch('/api/orders/manual', {
-        method: 'POST',
+        method: editingOfflineId ? 'PUT' : 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
+          id: editingOfflineId ?? undefined,
           name: offlineForm.name, phone: offlineForm.phone, city: offlineForm.city,
           address: offlineForm.address, pincode: offlineForm.pincode, notes: offlineForm.notes,
           items: validItems, deliveryCharge: parseFloat(offlineForm.deliveryCharge) || 0,
@@ -328,10 +354,10 @@ export default function AdminDashboard() {
       });
       const data = await res.json();
       if (!res.ok) {
-        showToast(data.error || 'Failed to add order', 'error');
+        showToast(data.error || 'Failed to save order', 'error');
         return;
       }
-      showToast('Offline order added!');
+      showToast(editingOfflineId ? 'Order updated!' : 'Offline order added!');
       setShowOfflineModal(false);
       setOfflineForm(emptyOfflineForm);
       await fetchOrders();
@@ -899,6 +925,7 @@ export default function AdminDashboard() {
     { id: 'orders',    icon: '📦', label: 'Orders' },
     { id: 'products',  icon: '🛍️', label: 'Products' },
     { id: 'samples',   icon: '🧪', label: 'Samples' },
+    { id: 'expenses',  icon: '💸', label: 'Expenses' },
     { id: 'analytics', icon: '📊', label: 'Analytics' },
     { id: 'reviews',   icon: '⭐', label: 'Reviews' },
     { id: 'offers',    icon: '🏷️', label: 'Offers' },
@@ -906,7 +933,7 @@ export default function AdminDashboard() {
   ];
 
   const tabLabels: Record<Tab, string> = {
-    orders: 'Orders', products: 'Products', samples: 'Samples', analytics: 'Analytics', reviews: 'Reviews', offers: 'Offers', delivery: 'Delivery',
+    orders: 'Orders', products: 'Products', samples: 'Samples', analytics: 'Analytics', reviews: 'Reviews', offers: 'Offers', delivery: 'Delivery', expenses: 'Expenses',
   };
 
   return (
@@ -1089,7 +1116,7 @@ export default function AdminDashboard() {
 
           {/* Add offline order */}
           <div className="px-4 pt-2">
-            <button onClick={() => { setOfflineForm(emptyOfflineForm); setShowOfflineModal(true); }}
+            <button onClick={() => { setEditingOfflineId(null); setOfflineForm(emptyOfflineForm); setShowOfflineModal(true); }}
               className="flex items-center gap-2 px-4 py-2.5 rounded-xl text-sm font-semibold transition-all"
               style={{ background: 'rgba(200,180,74,0.12)', color: '#C8B44A', border: '1px solid rgba(200,180,74,0.25)' }}>
               <span>+</span> Add Offline Order
@@ -1173,8 +1200,17 @@ export default function AdminDashboard() {
                           </select>
                         );
                       })()}
+                      <span className="ml-auto" />
+                      {isOfflineOrder(order) && (
+                        <button onClick={e => { e.stopPropagation(); openOfflineEdit(order); }}
+                          className="flex-shrink-0 w-9 h-9 rounded-lg flex items-center justify-center transition-all text-sm"
+                          style={{ background: 'rgba(200,180,74,0.1)', border: '1px solid rgba(200,180,74,0.2)' }}
+                          title="Edit order">
+                          ✏️
+                        </button>
+                      )}
                       <button onClick={e => { e.stopPropagation(); setConfirmDeleteId(order.id); }}
-                        className="flex-shrink-0 ml-auto w-9 h-9 rounded-lg flex items-center justify-center transition-all"
+                        className="flex-shrink-0 w-9 h-9 rounded-lg flex items-center justify-center transition-all"
                         style={{ background: 'rgba(239,68,68,0.1)', color: 'rgba(239,68,68,0.6)', border: '1px solid rgba(239,68,68,0.18)' }}
                         title="Delete order">
                         🗑
@@ -1246,6 +1282,14 @@ export default function AdminDashboard() {
                                 </select>
                               );
                             })()}
+                            {isOfflineOrder(order) && (
+                              <button onClick={e => { e.stopPropagation(); openOfflineEdit(order); }}
+                                className="flex-shrink-0 w-8 h-8 rounded-lg flex items-center justify-center transition-all text-sm"
+                                style={{ background: 'rgba(200,180,74,0.1)', border: '1px solid rgba(200,180,74,0.2)' }}
+                                title="Edit order">
+                                ✏️
+                              </button>
+                            )}
                             <button onClick={() => setConfirmDeleteId(order.id)}
                               className="flex-shrink-0 w-8 h-8 rounded-lg flex items-center justify-center transition-all text-sm"
                               style={{ background: 'rgba(239,68,68,0.1)', color: 'rgba(239,68,68,0.6)', border: '1px solid rgba(239,68,68,0.18)' }}
@@ -1289,6 +1333,9 @@ export default function AdminDashboard() {
           )}
         </motion.div>
       )}
+
+      {/* ── EXPENSES TAB ── */}
+      {tab === 'expenses' && <ExpensesTab showToast={showToast} />}
 
       {/* ── REVIEWS TAB ── */}
       {tab === 'reviews' && (
@@ -2800,10 +2847,10 @@ export default function AdminDashboard() {
               </div>
 
               {/* Modal header */}
-              <div className="px-4 md:px-6 pt-5 md:pt-6 pb-4 flex items-start justify-between border-b border-white/[.06]"
+              <div className="px-4 md:px-6 pt-5 md:pt-6 pb-4 flex items-start justify-between gap-3 border-b border-white/[.06]"
                 style={{ background: 'rgba(200,180,74,0.04)' }}>
                 <div>
-                  <div className="flex items-center gap-2 mb-1">
+                  <div className="flex items-center flex-wrap gap-x-2 mb-1">
                     <h2 className="font-display text-lg font-bold text-white">Order Details</h2>
                     <span className="font-mono text-sm px-2 py-0.5 rounded-md" style={{ color: 'rgba(200,180,74,0.5)', background: 'rgba(200,180,74,0.08)' }}>
                       #{selected.id.slice(-8).toUpperCase()}
@@ -2814,6 +2861,13 @@ export default function AdminDashboard() {
                   </p>
                 </div>
                 <div className="flex items-center gap-2">
+                  {isOfflineOrder(selected) && (
+                    <button onClick={() => openOfflineEdit(selected)}
+                      className="px-3 py-1 rounded-lg text-sm font-semibold whitespace-nowrap transition-all"
+                      style={{ background: 'rgba(200,180,74,0.15)', color: '#C8B44A' }}>
+                      ✏️ Edit
+                    </button>
+                  )}
                   <StatusBadge status={selected.status} size="sm" />
                   <button onClick={() => setSelected(null)}
                     className="w-8 h-8 rounded-full flex items-center justify-center text-white/25 hover:text-white/60 hover:bg-white/[.06] transition-all text-sm">
@@ -2938,7 +2992,7 @@ export default function AdminDashboard() {
         )}
       </AnimatePresence>
 
-      {/* ── ADD OFFLINE ORDER MODAL ── */}
+      {/* ── ADD / EDIT OFFLINE ORDER MODAL ── */}
       <AnimatePresence>
         {showOfflineModal && (
           <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}
@@ -2954,7 +3008,7 @@ export default function AdminDashboard() {
 
               {/* Header */}
               <div className="px-5 pt-5 pb-4 border-b border-white/[.06] flex items-center justify-between sticky top-0 z-10" style={{ background: 'rgba(8,15,6,0.97)', backdropFilter: 'blur(10px)' }}>
-                <h2 className="font-display text-lg font-bold text-white">Add Offline Order</h2>
+                <h2 className="font-display text-lg font-bold text-white">{editingOfflineId ? 'Edit Offline Order' : 'Add Offline Order'}</h2>
                 <button onClick={() => setShowOfflineModal(false)}
                   className="w-8 h-8 rounded-full flex items-center justify-center text-white/25 hover:text-white/60 hover:bg-white/[.06] transition-all text-sm">
                   ✕
@@ -2991,12 +3045,15 @@ export default function AdminDashboard() {
                     {offlineForm.items.map((item, idx) => {
                       const product = products.find(p => p.id === item.productId);
                       const sizes = product ? Object.keys(product.prices) : [];
+                      // Old orders can hold a product or size that is no longer sold
+                      if (item.packSize && !sizes.includes(item.packSize)) sizes.push(item.packSize);
                       return (
                         <div key={idx} className="flex items-center gap-2">
                           <select value={item.productId}
                             onChange={e => updateOfflineItemRow(idx, { productId: e.target.value, packSize: '' })}
                             className="flex-1 min-w-0 px-2.5 py-2 rounded-lg text-sm bg-white/[.04] border border-white/[.08] text-white outline-none">
                             <option value="" style={{ background: '#1A2A14', color: '#E8DEB0' }}>Select product…</option>
+                            {item.productId && !product && <option value={item.productId} style={{ background: '#1A2A14', color: '#E8DEB0' }}>{resolveShortName(item.productId)}</option>}
                             {products.map(p => <option key={p.id} value={p.id} style={{ background: '#1A2A14', color: '#E8DEB0' }}>{p.shortName}</option>)}
                           </select>
                           <select value={item.packSize}
@@ -3004,7 +3061,7 @@ export default function AdminDashboard() {
                             disabled={!product}
                             className="w-24 px-2.5 py-2 rounded-lg text-sm bg-white/[.04] border border-white/[.08] text-white outline-none disabled:opacity-40">
                             <option value="" style={{ background: '#1A2A14', color: '#E8DEB0' }}>Size</option>
-                            {sizes.map(s => <option key={s} value={s} style={{ background: '#1A2A14', color: '#E8DEB0' }}>{s} · ₹{product!.prices[s]}</option>)}
+                            {sizes.map(s => <option key={s} value={s} style={{ background: '#1A2A14', color: '#E8DEB0' }}>{s}{product?.prices[s] !== undefined && ` · ₹${product.prices[s]}`}</option>)}
                           </select>
                           <input type="number" min={1} value={item.count}
                             onChange={e => {
@@ -3035,7 +3092,7 @@ export default function AdminDashboard() {
                   </select>
                   <select value={offlineForm.status} onChange={e => setOfflineForm(f => ({ ...f, status: e.target.value }))}
                     className="px-3.5 py-2.5 rounded-xl text-sm bg-white/[.04] border border-white/[.08] text-white outline-none">
-                    {['pending', 'verified', 'confirmed', 'shipped', 'delivered'].map(s => (
+                    {['pending', 'verified', 'confirmed', 'shipped', 'delivered', ...(editingOfflineId ? ['cancelled'] : [])].map(s => (
                       <option key={s} value={s} style={{ background: '#1A2A14', color: '#E8DEB0' }}>{s.charAt(0).toUpperCase() + s.slice(1)}</option>
                     ))}
                   </select>
@@ -3056,11 +3113,17 @@ export default function AdminDashboard() {
                   <div>
                     <p className="text-sm text-white/40">Total Amount</p>
                     <p className="font-display text-2xl font-bold" style={{ color: '#C8B44A' }}>₹{offlineFinalTotal}</p>
+                    {editingOfflineId && offlineFinalTotal !== offlineComputedTotal && (
+                      <button onClick={() => setOfflineForm(f => ({ ...f, totalOverride: '' }))}
+                        className="text-sm text-left text-white/50 underline">
+                        Custom total. Use current prices (₹{offlineComputedTotal})
+                      </button>
+                    )}
                   </div>
                   <button onClick={submitOfflineOrder} disabled={offlineSaving}
                     className="px-6 py-3 rounded-xl text-sm font-bold disabled:opacity-50 transition-all"
                     style={{ background: 'linear-gradient(135deg,#C8B44A,#D4942A)', color: '#1A2A14' }}>
-                    {offlineSaving ? 'Saving…' : 'Add Order'}
+                    {offlineSaving ? 'Saving…' : editingOfflineId ? 'Save Changes' : 'Add Order'}
                   </button>
                 </div>
               </div>

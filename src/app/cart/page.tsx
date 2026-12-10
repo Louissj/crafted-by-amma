@@ -86,7 +86,7 @@ export default function CartPage() {
           else setDeliveryZone('north-india');
           setPincodeError('');
         } else {
-          setPincodeError('Invalid pincode — please check and retry.');
+          setPincodeError('Invalid pincode');
           setPincodeState('');
         }
       })

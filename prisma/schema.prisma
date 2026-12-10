@@ -138,3 +138,15 @@ model SamplePack {
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
 }
+
+model Expense {
+  id          String   @id @default(cuid())
+  description String
+  amount      Float
+  category    String   @default("Other")
+  date        DateTime @db.Date // day the money was spent
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@index([date])
+}

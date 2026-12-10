@@ -8,6 +8,7 @@ import { rateLimitOrder, rateLimitApi } from '@/lib/rateLimit';
 import { uploadToS3 } from '@/lib/s3';
 import { notifyNewOrder } from '@/lib/notify';
 import { calcDeliveryCharge } from '@/lib/delivery';
+import { OFFLINE_MARKER, OFFLINE_METHODS } from '@/lib/offlineOrders';
 
 type CartItem = { productId: string; packSize: string; count: number };
 
@@ -136,15 +137,12 @@ export async function GET(req: NextRequest) {
     const where: Record<string, unknown> = { deleted: false };
     if (status && status !== 'all') where.status = status;
     if (phone) where.phone = phone;
-    // Offline = marker in notes (can be wiped by editing notes) OR a manual payment
-    // method, which only the offline-order form ever sets and notes edits never touch
-    const OFFLINE_METHODS = ['cash', 'upi', 'bank-transfer', 'other'];
     const offlineCond = [
-      { notes: { startsWith: '[Offline order]' } },
+      { notes: { startsWith: OFFLINE_MARKER } },
       { paymentMethod: { in: OFFLINE_METHODS } },
     ];
     const onlineCond = [
-      { OR: [{ notes: null }, { notes: { not: { startsWith: '[Offline order]' } } }] },
+      { OR: [{ notes: null }, { notes: { not: { startsWith: OFFLINE_MARKER } } }] },
       { OR: [{ paymentMethod: null }, { paymentMethod: { notIn: OFFLINE_METHODS } }] },
     ];
     if (type === 'offline') where.OR = offlineCond;
